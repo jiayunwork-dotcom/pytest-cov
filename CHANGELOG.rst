@@ -5,6 +5,12 @@ Changelog
 unreleased
 ----------
 
+* Added the ``--cov-isolate-run`` option to isolate concurrent pytest invocations that share the same ``COVERAGE_FILE``.
+
+  Each invocation collects into a private data file (its xdist workers included) and atomically replaces ``COVERAGE_FILE`` with its own combined data only when the run finishes, so a later start no longer erases another run's data and one run's records never leak into another run's reports. Line, branch and ``--cov-context=test`` data all stay within the run boundary, terminal/JSON reports and ``--cov-fail-under`` use the run's own data, and a force-killed run leaves the shared file untouched. Works for single-process runs and local pytest-xdist runs with ``--dist=load`` or ``--dist=each``.
+
+  The option requires ``--cov`` and an absolute ``COVERAGE_FILE`` whose parent directory exists and which is a regular file or does not exist yet; it cannot be combined with ``--cov-append``, ``--cov-passed-only``, ``--no-cov`` or ``--no-cov-on-fail``. Invalid invocations exit with pytest's usage error status (4) and leave the data file untouched. See :doc:`isolate-run` for details.
+
 * Added the ``--cov-passed-only`` option to count only coverage from tests whose setup, call and teardown all passed.
 
   It works for centralised runs and for local pytest-xdist runs in both ``load`` and ``each`` distribution modes, with both statement and branch coverage. Each xdist worker is judged independently, and coverage from a worker that dies unexpectedly is kept only for tests whose three passing phase results were already received by the main process. When no test fully qualifies the coverage data file holds no executed lines or branches, ``--cov-fail-under`` is evaluated against 0% and file based reports (such as XML) are not created or overwritten.

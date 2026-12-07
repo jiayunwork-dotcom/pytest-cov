@@ -3,6 +3,8 @@
 import argparse
 import os
 import re
+import stat
+import uuid
 import warnings
 from io import StringIO
 from pathlib import Path
@@ -18,6 +20,15 @@ if TYPE_CHECKING:
     from .engine import CovController
 
 COVERAGE_SQLITE_WARNING_RE = re.compile('unclosed database in <sqlite3.Connection object at', re.I)
+
+#: Environment variable that marks a process where COVERAGE_FILE was already
+#: redirected to a run-private data file by --cov-isolate-run. The value is the
+#: original (shared) COVERAGE_FILE path. Xdist workers inherit both variables
+#: from the controller and must not redirect again.
+_ISOLATE_RUN_MARKER_ENV = 'PYTEST_COV_ISOLATE_RUN'
+#: Infix that separates the shared COVERAGE_FILE path from the run-unique token
+#: in the private data file name used by --cov-isolate-run.
+_ISOLATE_RUN_FILE_TAG = '.isolate-'
 
 
 def validate_report(arg):
@@ -180,6 +191,17 @@ def pytest_addoption(parser):
         'all passed. Requires --cov and cannot be combined with --no-cov, '
         '--cov-append, --no-cov-on-fail, --cov-context or --collect-only.',
     )
+    group.addoption(
+        '--cov-isolate-run',
+        action='store_true',
+        default=False,
+        help='Isolate this run from other pytest invocations that share the same '
+        'COVERAGE_FILE: collect data in a private data file and atomically replace '
+        "COVERAGE_FILE with this run's data only when the run finishes. Requires "
+        '--cov and an absolute COVERAGE_FILE whose parent directory exists and which '
+        'is a regular file or does not exist yet. Cannot be combined with '
+        '--cov-append, --cov-passed-only, --no-cov or --no-cov-on-fail.',
+    )
 
 
 def _prepare_cov_source(cov_source):
@@ -203,6 +225,9 @@ def pytest_load_initial_conftests(early_config, parser, args):
         elif arg.startswith('--cov') and no_cov:
             options.no_cov_should_warn = True
             break
+
+    if getattr(options, 'cov_isolate_run', False):
+        _setup_cov_isolate_run(options)
 
     if getattr(options, 'cov_passed_only', False):
         _validate_cov_passed_only(options)
@@ -230,6 +255,60 @@ def _validate_cov_passed_only(options):
         raise pytest.UsageError('--cov-passed-only cannot be combined with --cov-context.')
     if options.collectonly:
         raise pytest.UsageError('--cov-passed-only cannot be combined with --collect-only.')
+
+
+def _setup_cov_isolate_run(options):
+    """Validate --cov-isolate-run and redirect COVERAGE_FILE to a private data file.
+
+    Raising pytest.UsageError makes pytest report a usage error and exit with
+    status 4 (EXIT_USAGE_ERROR). This runs before the coverage engine is
+    registered and started, so an invalid invocation never touches the shared
+    data file.
+
+    A valid invocation points COVERAGE_FILE at a run-private data file (the
+    shared path plus a unique ``.isolate-`` token) and remembers the shared
+    path as the publish target. The engine then erases, collects, combines and
+    saves only within the private namespace, and the combined data is
+    atomically moved over the shared path when the run finishes.
+    """
+    shared = os.environ.get(_ISOLATE_RUN_MARKER_ENV)
+    current = os.environ.get('COVERAGE_FILE')
+    if shared and current and current.startswith(shared + _ISOLATE_RUN_FILE_TAG):
+        # Re-entrant process (e.g. an xdist worker): the controller already
+        # validated the options and redirected COVERAGE_FILE, and this process
+        # inherited the redirected environment. Only adopt the publish target.
+        options.cov_isolate_run_target = shared
+        return
+
+    if not options.cov_source:
+        raise pytest.UsageError('--cov-isolate-run requires --cov to be enabled.')
+    if options.no_cov:
+        raise pytest.UsageError('--cov-isolate-run cannot be combined with --no-cov.')
+    if options.cov_append:
+        raise pytest.UsageError('--cov-isolate-run cannot be combined with --cov-append.')
+    if options.no_cov_on_fail:
+        raise pytest.UsageError('--cov-isolate-run cannot be combined with --no-cov-on-fail.')
+    if getattr(options, 'cov_passed_only', False):
+        raise pytest.UsageError('--cov-isolate-run cannot be combined with --cov-passed-only.')
+
+    if not current:
+        raise pytest.UsageError('--cov-isolate-run requires the COVERAGE_FILE environment variable to be set.')
+    if current.endswith(os.sep) or (os.altsep is not None and current.endswith(os.altsep)):
+        raise pytest.UsageError(f'--cov-isolate-run requires COVERAGE_FILE to name a file, got: {current!r}.')
+    shared_path = Path(current)
+    if not shared_path.is_absolute():
+        raise pytest.UsageError(f'--cov-isolate-run requires COVERAGE_FILE to be an absolute path, got: {current!r}.')
+    if not shared_path.parent.is_dir():
+        raise pytest.UsageError(f'--cov-isolate-run requires the parent directory of COVERAGE_FILE to exist, got: {shared_path.parent!s}.')
+    if os.path.lexists(current) and not stat.S_ISREG(os.lstat(current).st_mode):
+        raise pytest.UsageError(f'--cov-isolate-run requires COVERAGE_FILE to be a regular file or not exist yet, got: {current!r}.')
+
+    private = f'{current}{_ISOLATE_RUN_FILE_TAG}{os.getpid()}-{uuid.uuid4().hex[:12]}'
+    os.environ['COVERAGE_FILE'] = private
+    os.environ[_ISOLATE_RUN_MARKER_ENV] = current
+    options.cov_isolate_run_target = current
+    # Only the process that redirected the environment restores it afterwards.
+    options.cov_isolate_run_restore = True
 
 
 class CovPlugin:
@@ -302,6 +381,25 @@ class CovPlugin:
 
     def _is_worker(self, session):
         return getattr(session.config, 'workerinput', None) is not None
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        """Publish isolated coverage data and undo the COVERAGE_FILE redirection.
+
+        Runs after the runtestloop wrapper, so the combined data file has been
+        written and all reports (terminal, JSON, --cov-fail-under) have already
+        been produced from it. Publishing renames the private data file over
+        the shared COVERAGE_FILE in one atomic step; if the run was aborted
+        before the engine finished there is no complete data and the shared
+        file is left as it was. The environment redirection is then restored
+        so it cannot leak into anything running later in this process. Xdist
+        workers spawned earlier inherited their own copy of the environment
+        and are unaffected.
+        """
+        if getattr(self.options, 'cov_isolate_run_restore', False):
+            if self.cov_controller is not None:
+                self.cov_controller.isolate_publish()
+            os.environ['COVERAGE_FILE'] = self.options.cov_isolate_run_target
+            os.environ.pop(_ISOLATE_RUN_MARKER_ENV, None)
 
     def pytest_sessionstart(self, session):
         """At session start determine our implementation and delegate to it."""

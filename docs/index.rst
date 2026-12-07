@@ -13,6 +13,7 @@ Contents:
     xdist
     subprocess-support
     contexts
+    isolate-run
     tox
     plugins
     markers-fixtures

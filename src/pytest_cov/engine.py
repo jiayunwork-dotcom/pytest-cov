@@ -169,6 +169,10 @@ class CovController:
 
         # State for --cov-passed-only.
         self.cov_passed_only = getattr(options, 'cov_passed_only', False)
+        # State for --cov-isolate-run: the shared COVERAGE_FILE path that this
+        # run's combined data is atomically published to, or None when the run
+        # writes COVERAGE_FILE directly.
+        self.isolate_target = getattr(options, 'cov_isolate_run_target', None)
         # Worker identifier used to namespace dynamic contexts ("master" in
         # centralised runs, the xdist worker id e.g. "gw0" in distributed runs).
         self.passed_only_worker_id = 'master'
@@ -374,6 +378,31 @@ class CovController:
 
     def finish(self):
         self.started = False
+
+    def isolate_publish(self):
+        """Atomically deliver this run's combined coverage data to COVERAGE_FILE.
+
+        Only does anything for --cov-isolate-run. Must be called after report
+        generation: the combined CoverageData is backed by the private data
+        file, so the file has to stay put while reports are produced. The
+        shared path keeps its previous contents (or absence) until this point:
+        the run's private data file is renamed over it, so concurrent readers
+        always see a complete data file and a later delivery replaces an
+        earlier one. Remaining shards of this run are removed afterwards;
+        shards of other runs carry a different ``.isolate-`` token and are
+        never touched.
+        """
+        if not self.isolate_target:
+            return
+        data_file = Path(self.cov.config.data_file)
+        if data_file.exists():
+            data_file.replace(self.isolate_target)
+        shard_prefix = data_file.name + '.'
+        with contextlib.suppress(OSError):
+            for shard in data_file.parent.iterdir():
+                if shard.name.startswith(shard_prefix):
+                    with contextlib.suppress(OSError):
+                        shard.unlink()
 
     @staticmethod
     def get_node_desc(platform, version_info):
