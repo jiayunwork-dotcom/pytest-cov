@@ -81,3 +81,46 @@ The complete list of command line options is:
                       False
 --cov-branch          Enable branch coverage.
 --cov-context         Choose the method for setting the dynamic context.
+--cov-passed-only     Only count coverage produced by tests whose setup,
+                      call and teardown all passed (see below).
+
+Only counting passed tests
+==========================
+
+By default every executed line counts towards the coverage total, including
+lines run by tests that then fail. The ``--cov-passed-only`` option changes
+this so that only fully passed tests contribute::
+
+    pytest -n 2 --cov=app --cov-branch --cov-passed-only --cov-fail-under=80
+
+A test counts only when the reports for its ``setup``, ``call`` and
+``teardown`` phases all have a plain ``passed`` outcome in the same run (and
+on the same xdist worker). Tests reported as ``xfail`` or ``xpass`` never
+qualify, and neither do tests whose setup or teardown fails. Coverage
+measured outside those three phases (for example while collecting tests) is
+ignored.
+
+Coverage from distinct tests is merged: a line or branch counts if at least
+one fully passed test reached it, even if a failing test reached it too. When
+a teardown fails, the lines and branches of that particular test are dropped,
+but the same lines reached by other fully passed tests still count.
+
+With ``pytest-xdist`` every worker is judged independently. In ``--dist=each``
+mode the three passing phases must come from the same worker; a pass on one
+worker cannot be combined with results from another worker. If a worker dies
+unexpectedly but the main process can still finish the session, tests for
+which the main process already received all three passing phase results keep
+their coverage, while tests whose results were never completed do not.
+
+The main process uses this filtered coverage data to write the coverage data
+file, to evaluate ``--cov-fail-under`` and to produce the requested terminal
+or XML reports. When no test fully qualifies, the data file keeps no executed
+lines or branches, the threshold is evaluated against 0% coverage, and XML (or
+other file based) reports are neither created nor overwritten. Failing tests
+still affect pytest's exit status in the usual way.
+
+The option requires ``--cov`` and cannot be combined with ``--no-cov``,
+``--cov-append``, ``--no-cov-on-fail``, ``--cov-context`` or
+``--collect-only``; using any of these combinations reports a usage error and
+pytest exits with status 4. When the option is not given, coverage behaves
+exactly as before.

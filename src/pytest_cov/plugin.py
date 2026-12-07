@@ -172,6 +172,14 @@ def pytest_addoption(parser):
         type=validate_context,
         help='Dynamic contexts to use. "test" for now.',
     )
+    group.addoption(
+        '--cov-passed-only',
+        action='store_true',
+        default=False,
+        help='Only count coverage from tests whose setup, call and teardown '
+        'all passed. Requires --cov and cannot be combined with --no-cov, '
+        '--cov-append, --no-cov-on-fail, --cov-context or --collect-only.',
+    )
 
 
 def _prepare_cov_source(cov_source):
@@ -196,9 +204,32 @@ def pytest_load_initial_conftests(early_config, parser, args):
             options.no_cov_should_warn = True
             break
 
+    if getattr(options, 'cov_passed_only', False):
+        _validate_cov_passed_only(options)
+
     if early_config.known_args_namespace.cov_source:
         plugin = CovPlugin(options, early_config.pluginmanager)
         early_config.pluginmanager.register(plugin, '_cov')
+
+
+def _validate_cov_passed_only(options):
+    """Validate the option combination rules for --cov-passed-only.
+
+    Raising pytest.UsageError makes pytest report a usage error and exit with
+    status 4 (EXIT_USAGE_ERROR).
+    """
+    if not options.cov_source:
+        raise pytest.UsageError('--cov-passed-only requires --cov to be enabled.')
+    if options.no_cov:
+        raise pytest.UsageError('--cov-passed-only cannot be combined with --no-cov.')
+    if options.cov_append:
+        raise pytest.UsageError('--cov-passed-only cannot be combined with --cov-append.')
+    if options.no_cov_on_fail:
+        raise pytest.UsageError('--cov-passed-only cannot be combined with --no-cov-on-fail.')
+    if options.cov_context is not None:
+        raise pytest.UsageError('--cov-passed-only cannot be combined with --cov-context.')
+    if options.collectonly:
+        raise pytest.UsageError('--cov-passed-only cannot be combined with --collect-only.')
 
 
 class CovPlugin:
@@ -348,6 +379,17 @@ class CovPlugin:
         if self.cov_controller is not None:
             self.cov_controller.finish()
 
+        # With --cov-passed-only, when no test fully qualified there is no
+        # usable coverage: do not create or overwrite XML (or other file)
+        # reports, and judge the fail-under threshold against 0%.
+        passed_only_empty = (
+            self.cov_controller is not None
+            and getattr(self.cov_controller, 'cov_passed_only', False)
+            and not self.cov_controller.passed_only_has_qualified_data()
+        )
+        if passed_only_empty:
+            self._suppress_file_reports()
+
         if not self._is_worker(session) and self._should_report():
             # import coverage lazily here to avoid importing
             # it for unit tests that don't need it
@@ -356,7 +398,11 @@ class CovPlugin:
             from coverage.results import should_fail_under
 
             try:
-                self.cov_total = self.cov_controller.summary(self.cov_report)
+                if passed_only_empty:
+                    self.cov_total = 0
+                    self.cov_controller.summary(self.cov_report)
+                else:
+                    self.cov_total = self.cov_controller.summary(self.cov_report)
             except CoverageException as exc:
                 message = f'Failed to generate report: {exc}\n'
                 session.config.pluginmanager.getplugin('terminalreporter').write(f'\nWARNING: {message}\n', red=True, bold=True)
@@ -378,6 +424,14 @@ class CovPlugin:
                 session.testsfailed += 1
 
         return result
+
+    def _suppress_file_reports(self):
+        """Drop report types that would create or overwrite output files."""
+        reports = self.options.cov_report
+        if isinstance(reports, dict):
+            file_types = ('annotate', 'html', 'xml', 'json', 'markdown', 'markdown-append', 'lcov')
+            for report_type in file_types:
+                reports.pop(report_type, None)
 
     def write_heading(self, terminalreporter):
         if not self._wrote_heading:
@@ -418,13 +472,51 @@ class CovPlugin:
             terminalreporter.write(message, **markup)
 
     @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_setup(self, item):
+        if self._passed_only_active(item):
+            self.cov_controller.passed_only_switch_context(item.nodeid, 'setup')
+        yield
+
+    @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_call(self, item):
+        if self._passed_only_active(item):
+            # Switch to the "call" context for the test call. The setup
+            # wrapper switches to "setup" before this and the teardown
+            # wrapper to "teardown" after.
+            self.cov_controller.passed_only_switch_context(item.nodeid, 'call')
         if item.get_closest_marker('no_cover') or 'no_cover' in getattr(item, 'fixturenames', ()):
             self.cov_controller.pause()
             yield
             self.cov_controller.resume()
         else:
             yield
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_teardown(self, item):
+        if self._passed_only_active(item):
+            self.cov_controller.passed_only_switch_context(item.nodeid, 'teardown')
+        yield
+
+    # -- --cov-passed-only hooks -------------------------------------------
+
+    @staticmethod
+    def _passed_only_active(item):
+        plugin = item.config.pluginmanager.getplugin('_cov')
+        controller = getattr(plugin, 'cov_controller', None)
+        return bool(controller is not None and getattr(controller, 'cov_passed_only', False))
+
+    def pytest_runtest_logreport(self, report):
+        if self.cov_controller is None or not getattr(self.cov_controller, 'cov_passed_only', False):
+            return
+        node = getattr(report, 'node', None)
+        if node is not None:
+            # Re-emitted xdist worker report on the master: attribute it to
+            # the reporting worker and judge each worker independently.
+            worker_id = getattr(node, 'gateway', node).id
+            self.cov_controller.passed_only_record_worker_report(worker_id, report)
+        elif getattr(report, 'when', None) in ('setup', 'call', 'teardown'):
+            # Centralised run, or a report produced inside a worker process.
+            self.cov_controller.passed_only_record_report(report)
 
 
 class TestContextPlugin:

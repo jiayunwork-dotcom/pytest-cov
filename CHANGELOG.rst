@@ -2,6 +2,15 @@
 Changelog
 =========
 
+unreleased
+----------
+
+* Added the ``--cov-passed-only`` option to count only coverage from tests whose setup, call and teardown all passed.
+
+  It works for centralised runs and for local pytest-xdist runs in both ``load`` and ``each`` distribution modes, with both statement and branch coverage. Each xdist worker is judged independently, and coverage from a worker that dies unexpectedly is kept only for tests whose three passing phase results were already received by the main process. When no test fully qualifies the coverage data file holds no executed lines or branches, ``--cov-fail-under`` is evaluated against 0% and file based reports (such as XML) are not created or overwritten.
+
+  The option requires ``--cov`` and cannot be combined with ``--no-cov``, ``--cov-append``, ``--no-cov-on-fail``, ``--cov-context`` or ``--collect-only``; invalid combinations exit with pytest's usage error status (4).
+
 7.0.0 (2025-09-09)
 ------------------
 

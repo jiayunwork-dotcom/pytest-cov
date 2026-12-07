@@ -4,11 +4,14 @@ import argparse
 import contextlib
 import copy
 import functools
+import json
 import os
 import random
+import re
 import shutil
 import socket
 import sys
+import tempfile
 import warnings
 from pathlib import Path
 from typing import Union
@@ -19,6 +22,13 @@ from coverage.sqldata import filename_suffix
 
 from . import CentralCovContextWarning
 from . import DistCovError
+
+#: Separator used in the dynamic context labels created for ``--cov-passed-only``.
+_PASSED_ONLY_CONTEXT_SEP = '|'
+#: Fixed coverage data-file suffix prefix used for ``--cov-passed-only``.
+_PASSED_ONLY_FILE_SUFFIX = 'pytest-cov-passed-only'
+#: Marker prefix for the sidecar files that record which tests fully passed on a worker.
+_PASSED_ONLY_SIDECAR_PREFIX = '.pytest-cov-passed-only.'
 
 
 class BrokenCovConfigError(Exception):
@@ -60,6 +70,80 @@ def _ensure_topdir(meth):
     return ensure_topdir_wrapper
 
 
+def _filter_coverage_data(source_data, qualified_contexts):
+    """Build a new in-memory CoverageData with only the given dynamic contexts.
+
+    Both statement (line) and branch (arc) measurements are supported. Files
+    that were measured but have no qualified data are still touched so that
+    report totals count them as uncovered code.
+    """
+    qualified_contexts = set(qualified_contexts)
+    output = CoverageData(no_disk=True)
+    # Initialize the database in the correct measurement mode so that
+    # touch_files() works even when nothing qualified.
+    if source_data.has_arcs():
+        output.add_arcs({})
+    else:
+        output.add_lines({})
+    if not qualified_contexts:
+        output.touch_files(sorted(source_data.measured_files()))
+        return output
+
+    measured_files = sorted(source_data.measured_files())
+    has_arcs = source_data.has_arcs()
+    touched_files = set()
+    for context in sorted(qualified_contexts):
+        # CoverageData queries contexts with re.search, anchor to match exactly.
+        source_data.set_query_contexts([re.escape(context) + '$'])
+        if has_arcs:
+            arc_data = {}
+            for filename in measured_files:
+                arcs = source_data.arcs(filename)
+                if arcs:
+                    arc_data[filename] = dict.fromkeys(arcs)
+                    touched_files.add(filename)
+            output.set_context(context)
+            if arc_data:
+                output.add_arcs(arc_data)
+        else:
+            line_data = {}
+            for filename in measured_files:
+                lines = source_data.lines(filename)
+                if lines:
+                    line_data[filename] = dict.fromkeys(lines)
+                    touched_files.add(filename)
+            output.set_context(context)
+            if line_data:
+                output.add_lines(line_data)
+
+    # Reset the query filter so measured_files() sees everything again.
+    source_data.set_query_contexts(None)
+    untouched = set(measured_files) - touched_files
+    if untouched:
+        output.touch_files(sorted(untouched))
+    return output
+
+
+def _rewrite_coverage_data_file(data_filename, qualified_contexts):
+    """Replace a coverage data file with a filtered copy."""
+    source = CoverageData(basename=data_filename)
+    source.read()
+    filtered = _filter_coverage_data(source, qualified_contexts)
+    target = Path(data_filename).resolve()
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name, dir=target.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        writer = CoverageData(basename=os.fspath(tmp_path))
+        writer.update(filtered)
+        writer.write()
+        tmp_path.replace(target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+
+
 class CovController:
     """Base class for different plugin implementations."""
 
@@ -82,6 +166,191 @@ class CovController:
         self.topdir = os.fspath(Path.cwd())
         self.is_collocated = None
         self.started = False
+
+        # State for --cov-passed-only.
+        self.cov_passed_only = getattr(options, 'cov_passed_only', False)
+        # Worker identifier used to namespace dynamic contexts ("master" in
+        # centralised runs, the xdist worker id e.g. "gw0" in distributed runs).
+        self.passed_only_worker_id = 'master'
+        # nodeid -> set of phases ("setup", "call", "teardown") that passed.
+        self.passed_only_phases = {}
+        # nodeids for which all three phases passed.
+        self.passed_only_nodeids = set()
+        # Master-side tracking in distributed runs:
+        # worker id -> nodeid -> set of passed phases, and qualified nodeids.
+        self.passed_only_worker_phases = {}
+        self.passed_only_worker_nodeids = {}
+
+    # -- --cov-passed-only helpers -----------------------------------------
+
+    def passed_only_data_suffix(self, default=True):
+        """Return the data suffix to use for coverage.
+
+        A fixed, worker-specific suffix keeps the data file path stable
+        across the repeated save() calls used for crash recovery. When the
+        option is off, coverage's default randomised suffix is used.
+        """
+        if self.cov_passed_only:
+            return f'{_PASSED_ONLY_FILE_SUFFIX}.{self.passed_only_worker_id}'
+        return default
+
+    def passed_only_context(self, nodeid, when):
+        """Return the dynamic context label for a test phase."""
+        return _PASSED_ONLY_CONTEXT_SEP.join(
+            [self.passed_only_worker_id, nodeid, when],
+        )
+
+    def passed_only_switch_context(self, nodeid, when):
+        """Attribute coverage measured from now on to a test phase."""
+        if self.cov_passed_only and self.started and self.cov is not None:
+            self.cov.switch_context(self.passed_only_context(nodeid, when))
+
+    def passed_only_record_report(self, report):
+        """Record the outcome of a setup/call/teardown phase.
+
+        Only plain ``passed`` reports count. A test becomes fully qualified
+        once setup, call and teardown all passed for the same nodeid.
+        """
+        if not self.cov_passed_only:
+            return
+        if report.when not in ('setup', 'call', 'teardown'):
+            return
+        if report.outcome != 'passed' or getattr(report, 'wasxfail', None) is not None:
+            # A failure/skip/xfail/xpass in any phase disqualifies the test.
+            self.passed_only_phases.pop(report.nodeid, None)
+            self.passed_only_nodeids.discard(report.nodeid)
+            return
+        phases = self.passed_only_phases.setdefault(report.nodeid, set())
+        phases.add(report.when)
+        if phases == {'setup', 'call', 'teardown'}:
+            self.passed_only_nodeids.add(report.nodeid)
+            self._passed_only_persist()
+
+    def passed_only_record_worker_report(self, worker_id, report):
+        """Track worker reports on the master, keyed per worker.
+
+        Each xdist worker is judged independently: the three passing phases
+        must come from the same worker for a nodeid to qualify.
+        """
+        if not self.cov_passed_only:
+            return
+        if report.when not in ('setup', 'call', 'teardown'):
+            return
+        phases_by_nodeid = self.passed_only_worker_phases.setdefault(worker_id, {})
+        nodeids = self.passed_only_worker_nodeids.setdefault(worker_id, set())
+        if report.outcome != 'passed' or getattr(report, 'wasxfail', None) is not None:
+            phases_by_nodeid.pop(report.nodeid, None)
+            nodeids.discard(report.nodeid)
+            return
+        phases = phases_by_nodeid.setdefault(report.nodeid, set())
+        phases.add(report.when)
+        if phases == {'setup', 'call', 'teardown'}:
+            nodeids.add(report.nodeid)
+
+    def _passed_only_sidecar_path(self):
+        data_file = Path(self.cov.get_data().data_filename()).resolve()
+        return os.fspath(data_file) + f'.{_PASSED_ONLY_SIDECAR_PREFIX}{self.passed_only_worker_id}.json'
+
+    def _passed_only_persist(self):
+        """Flush coverage data and the qualified-test sidecar to disk.
+
+        Called after every fully qualified test so that a hard worker crash
+        still leaves the master with recoverable data.
+        """
+        if not self.cov_passed_only or self.cov is None:
+            return
+        sidecar = self._passed_only_sidecar_path()
+        data_filename = self.cov.get_data().data_filename()
+        payload = {
+            'worker_id': self.passed_only_worker_id,
+            'data_file': data_filename,
+            'nodeids': sorted(self.passed_only_nodeids),
+        }
+        # The data file uses a fixed suffix, so repeated saves accumulate into
+        # the same file without disturbing the running tracer.
+        self.cov.save()
+        self._atomic_write_json(sidecar, payload)
+
+    @staticmethod
+    def _atomic_write_json(path, payload):
+        target = Path(path)
+        fd, tmp_name = tempfile.mkstemp(prefix=target.name, dir=target.parent)
+        try:
+            with os.fdopen(fd, 'w') as f:
+                json.dump(payload, f)
+                f.flush()
+                os.fsync(f.fileno())
+            Path(tmp_name).replace(target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                Path(tmp_name).unlink()
+            raise
+
+    def _passed_only_qualified_contexts(self, worker_id, nodeids):
+        return {self.passed_only_context(nodeid, when) for nodeid in nodeids for when in ('setup', 'call', 'teardown')}
+
+    def _passed_only_filter_data_file(self, data_filename, worker_id, nodeids):
+        """Rewrite a coverage data file keeping only qualified test contexts."""
+        qualified = self._passed_only_qualified_contexts(worker_id, nodeids)
+        _rewrite_coverage_data_file(data_filename, qualified)
+
+    def passed_only_finish(self):
+        """Filter this controller's saved coverage data down to qualified tests."""
+        if not self.cov_passed_only:
+            return
+        # Centralised runs and workers that finish cleanly have the qualified
+        # list in memory; crashed workers are recovered from their sidecar by
+        # the master instead.
+        data_filename = self.cov.get_data().data_filename()
+        self._passed_only_filter_data_file(
+            data_filename,
+            self.passed_only_worker_id,
+            sorted(self.passed_only_nodeids),
+        )
+
+    def passed_only_has_qualified_data(self):
+        """Return whether any test fully qualified during the session."""
+        if not self.cov_passed_only:
+            return True
+        if self.passed_only_nodeids:
+            return True
+        if any(nodeids for nodeids in self.passed_only_worker_nodeids.values()):
+            return True
+        # Crashed workers may have left sidecars behind even though the
+        # master's in-memory tracking never saw the complete result.
+        return any(self.passed_only_recover_worker_sidecars().values())
+
+    def passed_only_cleanup_sidecars(self):
+        """Remove sidecar files once they are no longer needed for recovery."""
+        if not self.cov_passed_only or self.cov is None:
+            return
+        data_file = Path(self.cov.config.data_file).resolve()
+        for sidecar in data_file.parent.glob(f'{data_file.name}*{_PASSED_ONLY_SIDECAR_PREFIX}*.json'):
+            with contextlib.suppress(OSError):
+                sidecar.unlink()
+
+    def passed_only_recover_worker_sidecars(self):
+        """Recover qualified-test lists of workers that crashed.
+
+        Returns a mapping of (data file path, worker id) -> set of qualified
+        nodeids read from sidecar files found next to coverage data files.
+        """
+        if not self.cov_passed_only or self.cov is None:
+            return {}
+        data_file = Path(self.cov.config.data_file).resolve()
+        recovered = {}
+        for sidecar in sorted(data_file.parent.glob(f'{data_file.name}*{_PASSED_ONLY_SIDECAR_PREFIX}*.json')):
+            try:
+                with sidecar.open(encoding='utf-8') as f:
+                    payload = json.load(f)
+                worker_id = payload['worker_id']
+                nodeids = list(payload['nodeids'])
+                worker_data_file = payload.get('data_file') or os.fspath(data_file)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            key = (str(Path(worker_data_file).resolve()), worker_id)
+            recovered.setdefault(key, set()).update(nodeids)
+        return recovered
 
     @contextlib.contextmanager
     def ensure_topdir(self):
@@ -260,7 +529,7 @@ class Central(CovController):
         self.cov = coverage.Coverage(
             source=self.cov_source,
             branch=self.cov_branch,
-            data_suffix=True,
+            data_suffix=self.passed_only_data_suffix(),
             config_file=self.cov_config,
         )
         if self.cov.config.dynamic_context == 'test_function':
@@ -292,6 +561,9 @@ class Central(CovController):
 
         self.cov.stop()
         self.cov.save()
+        if self.cov_passed_only:
+            self.passed_only_finish()
+            self.passed_only_cleanup_sidecars()
 
         self.cov = self.combining_cov
         self.cov.load()
@@ -310,7 +582,7 @@ class DistMaster(CovController):
         self.cov = coverage.Coverage(
             source=self.cov_source,
             branch=self.cov_branch,
-            data_suffix=True,
+            data_suffix=self.passed_only_data_suffix(),
             config_file=self.cov_config,
         )
         if self.cov.config.dynamic_context == 'test_function':
@@ -355,6 +627,8 @@ class DistMaster(CovController):
             self.failed_workers.append(node)
             return
 
+        worker_id = output['cov_worker_node_id']
+
         # If worker is not collocated then we must save the data file
         # that it returns to us.
         if 'cov_worker_data' in output:
@@ -362,13 +636,21 @@ class DistMaster(CovController):
                 socket.gethostname(),
                 os.getpid(),
                 random.randint(0, 999999),  # noqa: S311
-                output['cov_worker_node_id'],
+                worker_id,
             )
 
             cov_data = CoverageData(
                 suffix=data_suffix,
             )
             cov_data.loads(output['cov_worker_data'])
+            if self.cov_passed_only:
+                # The worker already filtered its payload, but re-filter with
+                # the master's independently tracked qualified nodeids so the
+                # master stays the source of truth for report eligibility.
+                nodeids = sorted(self.passed_only_worker_nodeids.get(worker_id, ()))
+                qualified = self._passed_only_qualified_contexts(worker_id, nodeids)
+                filtered = _filter_coverage_data(cov_data, qualified)
+                output['cov_worker_data'] = filtered.dumps()
             path = output['cov_worker_path']
             self.cov.config.paths['source'].append(path)
 
@@ -384,10 +666,52 @@ class DistMaster(CovController):
         # Combine all the suffix files into the data file.
         self.cov.stop()
         self.cov.save()
+
+        if self.cov_passed_only:
+            self._passed_only_apply_filters()
+            self.passed_only_cleanup_sidecars()
+
         self.cov = self.combining_cov
         self.cov.load()
         self.cov.combine()
         self.cov.save()
+
+    def _passed_only_apply_filters(self):
+        """Filter every coverage data file down to qualified test contexts.
+
+        Collocated workers' data lives in files with a fixed
+        ``pytest-cov-passed-only.<worker>`` suffix on the master's
+        filesystem. Healthy workers are tracked in memory through their
+        reports; workers that died hard are recovered from the sidecar files
+        they wrote after each fully qualified test. The master's own data
+        (collection etc.) never carries qualified contexts and is emptied.
+        """
+        data_file = Path(self.cov.config.data_file).resolve()
+        recovered = self.passed_only_recover_worker_sidecars()
+        recovered_by_worker = {}
+        for (_worker_data_file, worker_id), nodeids in recovered.items():
+            recovered_by_worker.setdefault(worker_id, set()).update(nodeids)
+
+        suffix = f'{_PASSED_ONLY_FILE_SUFFIX}.'
+        marker_prefix = data_file.name + '.' + suffix
+        for path in sorted(data_file.parent.glob(data_file.name + '.*')):
+            name = path.name
+            if _PASSED_ONLY_SIDECAR_PREFIX in name or name.endswith(('.combine', '.json')):
+                continue
+            if not name.startswith(marker_prefix):
+                continue
+            worker_id = name[len(marker_prefix) :]
+            if worker_id == self.passed_only_worker_id:
+                # Master's own data: only coverage outside test phases lives
+                # here, so nothing qualified can survive.
+                nodeids = []
+            elif worker_id in self.passed_only_worker_nodeids:
+                # Healthy worker: in-memory tracking is the complete picture.
+                nodeids = sorted(self.passed_only_worker_nodeids[worker_id])
+            else:
+                # Crashed worker: recover from its sidecar, or empty the file.
+                nodeids = sorted(recovered_by_worker.get(worker_id, ()))
+            self._passed_only_filter_data_file(os.fspath(path), worker_id, nodeids)
 
 
 class DistWorker(CovController):
@@ -401,6 +725,8 @@ class DistWorker(CovController):
             and self.topdir == self.config.workerinput['cov_master_topdir']
         )
 
+        self.passed_only_worker_id = self.nodeid
+
         # If we are not collocated, then rewrite master paths to worker paths.
         if not self.is_collocated:
             master_topdir = self.config.workerinput['cov_master_topdir']
@@ -413,7 +739,7 @@ class DistWorker(CovController):
         self.cov = coverage.Coverage(
             source=self.cov_source,
             branch=self.cov_branch,
-            data_suffix=True,
+            data_suffix=self.passed_only_data_suffix(),
             config_file=self.cov_config,
         )
         # Prevent workers from issuing module-not-measured type of warnings (expected for a workers to not have coverage in all the files).
@@ -434,6 +760,11 @@ class DistWorker(CovController):
             # race conditions in the .combine() call (it's not atomic)
             # The data is going to be combined in the master.
             self.cov.save()
+            if self.cov_passed_only:
+                # Filter the data so only fully qualified tests survive, and
+                # leave a sidecar so the master can recover us after a crash.
+                self.passed_only_finish()
+                self._passed_only_persist_sidecar()
 
             # If we are collocated then just inform the master of our
             # data file to indicate that we have finished.
@@ -441,12 +772,18 @@ class DistWorker(CovController):
         else:
             self.cov.combine()
             self.cov.save()
+            if self.cov_passed_only:
+                self.passed_only_finish()
             # If we are not collocated then add the current path
             # and coverage data to the output so we can combine
             # it on the master node.
 
-            # Send all the data to the master over the channel.
-            data = self.cov.get_data().dumps()
+            # Read back from the (possibly filtered) data file. The coverage
+            # object still holds the unfiltered in-memory data, so dumping it
+            # directly would bypass the passed-only filtering.
+            disk_data = CoverageData(basename=self.cov.get_data().data_filename())
+            disk_data.read()
+            data = disk_data.dumps()
 
             self.config.workeroutput.update(
                 {
@@ -455,6 +792,19 @@ class DistWorker(CovController):
                     'cov_worker_data': data,
                 }
             )
+
+    def _passed_only_persist_sidecar(self):
+        """Write the qualified-test sidecar next to the worker's data file."""
+        if not self.cov_passed_only:
+            return
+        data_filename = self.cov.get_data().data_filename()
+        sidecar = self._passed_only_sidecar_path()
+        payload = {
+            'worker_id': self.passed_only_worker_id,
+            'data_file': data_filename,
+            'nodeids': sorted(self.passed_only_nodeids),
+        }
+        self._atomic_write_json(sidecar, payload)
 
     def summary(self, stream):
         """Only the master reports so do nothing."""
