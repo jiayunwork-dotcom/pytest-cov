@@ -155,6 +155,10 @@ class CovController:
         self.cov_append = options.cov_append
         self.cov_branch = options.cov_branch
         self.cov_precision = options.cov_precision
+        # State for --cov-append-verified (mutually exclusive with cov_append).
+        self.cov_append_verified = getattr(options, 'cov_append_verified', False)
+        self._verified_append = None
+        self.append_verified_info = None
         self.config = config
         self.nodeid = nodeid
 
@@ -352,6 +356,34 @@ class CovController:
             recovered.setdefault(key, set()).update(nodeids)
         return recovered
 
+    # -- --cov-append-verified helpers --------------------------------------
+
+    def append_verified_prepare(self):
+        """Snapshot the previous canonical data and load its proof state.
+
+        Must run before the normal ``cov.erase()``/combine cycle so the old
+        records survive in memory for verification.  Only the central process
+        and the xdist master call this; workers only write suffix data files.
+        """
+        if not self.cov_append_verified or self.cov is None:
+            return
+        from .append_verified import VerifiedAppend
+        from .append_verified import state_path_for
+
+        data_file = os.fspath(Path(self.cov.config.data_file).resolve())
+        self._verified_append = VerifiedAppend.snapshot(data_file, state_path_for(data_file))
+
+    def append_verified_merge(self):
+        """Merge verified previous-batch records into this batch's data.
+
+        Runs after pytest-cov's own combine/save has produced the canonical
+        ``.coverage`` for the current batch.  The merge saves the result through
+        the reporting ``Coverage`` object so reports and fail-under use it.
+        """
+        if not self.cov_append_verified or self._verified_append is None or self.cov is None:
+            return
+        self.append_verified_info = self._verified_append.merge_into(self.cov)
+
     @contextlib.contextmanager
     def ensure_topdir(self):
         original_cwd = Path.cwd()
@@ -547,6 +579,10 @@ class Central(CovController):
             config_file=self.cov_config,
         )
 
+        # Preserve the previous batch's data and proof state before the
+        # ordinary erase removes the canonical data file.
+        self.append_verified_prepare()
+
         # Erase or load any previous coverage data and start coverage.
         if not self.cov_append:
             self.cov.erase()
@@ -569,6 +605,10 @@ class Central(CovController):
         self.cov.load()
         self.cov.combine()
         self.cov.save()
+
+        # Fold in only the verified history from previous batches and persist
+        # the proof state for the next batch.
+        self.append_verified_merge()
 
         node_desc = self.get_node_desc(sys.platform, sys.version_info)
         self.node_descs.add(node_desc)
@@ -601,6 +641,9 @@ class DistMaster(CovController):
             data_file=os.path.abspath(self.cov.config.data_file),  # noqa: PTH100
             config_file=self.cov_config,
         )
+        # Preserve the previous batch's data and proof state before the
+        # ordinary erase removes the canonical data file.
+        self.append_verified_prepare()
         if not self.cov_append:
             self.cov.erase()
         self.cov.start()
@@ -675,6 +718,10 @@ class DistMaster(CovController):
         self.cov.load()
         self.cov.combine()
         self.cov.save()
+
+        # Fold in only the verified history from previous batches and persist
+        # the proof state for the next batch.
+        self.append_verified_merge()
 
     def _passed_only_apply_filters(self):
         """Filter every coverage data file down to qualified test contexts.

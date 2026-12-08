@@ -1,0 +1,31 @@
+{
+  "files": {
+    "/workspace/.task-tools/scratch/cli-e2e/app.py": {
+      "mode": "line",
+      "path": "/workspace/.task-tools/scratch/cli-e2e/app.py",
+      "records_sha256": "b7c906c34eccf105af8e099f4e06ee6ea14eee31c7db1a4b6f9be567d596f83f",
+      "source_sha256": "c937713fae48491a9288a84d49a08baf652e51f066e8b96e97532c82e80a4ab3"
+    }
+  },
+  "format": "pytest-cov-append-verified/1",
+  "mode": "line",
+  "tombstones": {
+    "/workspace/.task-tools/scratch/cli-e2e/app.py": [
+      {
+        "at": "2026-12-08T04:45:15.586178+00:00",
+        "mode": "line",
+        "reason": "source-changed",
+        "records_sha256": "04cde9d5f2cf5d8f195e4f9641f86354bf3531c214a33827a282c9e1563a0c47",
+        "source_sha256": "c937713fae48491a9288a84d49a08baf652e51f066e8b96e97532c82e80a4ab3"
+      },
+      {
+        "at": "2026-12-08T04:45:15.772307+00:00",
+        "mode": "line",
+        "reason": "records-mismatch",
+        "records_sha256": "f0c87e161195179bed940aedf9a8920cec8611f65680bfa10819806bc9d0ff49",
+        "source_sha256": "9c80742e23e485fa85cc7969cee3dedc6a9e9ee71e8909b237aac05c44871ea7"
+      }
+    ]
+  },
+  "updated_at": "2026-12-08T04:45:15.772610+00:00"
+}

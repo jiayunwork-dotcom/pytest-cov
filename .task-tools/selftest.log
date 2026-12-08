@@ -1,0 +1,133 @@
+........................................................................ [ 27%]
+.......................................F...............................s [ 54%]
+ss...F.................................................................. [ 82%]
+..............................................                           [100%]
+=================================== FAILURES ===================================
+_________________________________ test_celery __________________________________
+/workspace/tests/test_pytest_cov.py:749: in test_celery
+    result.stdout.fnmatch_lines(
+E   Failed: nomatch: '*_ coverage: platform *, python * _*'
+E       and: '============================= test session starts =============================='
+E       and: 'platform linux -- Python 3.11.2, pytest-9.2.0, pluggy-1.7.0 -- /workspace/.task-tools/venv/bin/python'
+E       and: 'cachedir: .pytest_cache'
+E       and: 'rootdir: /tmp/pytest-of-node/pytest-12/test_celery0'
+E       and: 'configfile: pyproject.toml'
+E       and: 'plugins: xdist-3.8.0, platformdirs-4.14.9, cov-7.0.0'
+E       and: 'collecting ... collected 0 items / 1 error'
+E       and: ''
+E       and: '==================================== ERRORS ===================================='
+E       and: '_______________________ ERROR collecting small_celery.py _______________________'
+E       and: "ImportError while importing test module '/tmp/pytest-of-node/pytest-12/test_celery0/small_celery.py'."
+E       and: 'Hint: make sure your test modules/packages have valid Python names.'
+E       and: 'Traceback:'
+E       and: '/workspace/.task-tools/venv/lib/python3.11/site-packages/_pytest/python.py:528: in importtestmodule'
+E       and: '    mod = import_path('
+E       and: '/workspace/.task-tools/venv/lib/python3.11/site-packages/_pytest/pathlib.py:640: in import_path'
+E       and: '    importlib.import_module(module_name)'
+E       and: '/usr/lib/python3.11/importlib/__init__.py:126: in import_module'
+E       and: '    return _bootstrap._gcd_import(name[level:], package, level)'
+E       and: '           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^'
+E       and: '<frozen importlib._bootstrap>:1206: in _gcd_import'
+E       and: '    ???'
+E       and: '<frozen importlib._bootstrap>:1178: in _find_and_load'
+E       and: '    ???'
+E       and: '<frozen importlib._bootstrap>:1149: in _find_and_load_unlocked'
+E       and: '    ???'
+E       and: '<frozen importlib._bootstrap>:690: in _load_unlocked'
+E       and: '    ???'
+E       and: '/workspace/.task-tools/venv/lib/python3.11/site-packages/_pytest/assertion/rewrite.py:185: in exec_module'
+E       and: '    exec(co, module.__dict__)'
+E       and: 'small_celery.py:3: in <module>'
+E       and: '    from celery import Celery'
+E       and: "E   ModuleNotFoundError: No module named 'celery'"
+E       and: '=========================== short test summary info ============================'
+E       and: 'ERROR small_celery.py'
+E       and: '!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!'
+E       and: '=============================== 1 error in 0.11s ==============================='
+E   remains unmatched: '*_ coverage: platform *, python * _*'
+----------------------------- Captured stdout call -----------------------------
+running: /workspace/.task-tools/venv/bin/python -mpytest --basetemp=/tmp/pytest-of-node/pytest-12/test_celery0/runpytest-0 -vv -s --cov --cov-report=term-missing small_celery.py --basetemp=/tmp/pytest-of-node/pytest-12/basetemp
+     in: /tmp/pytest-of-node/pytest-12/test_celery0
+============================= test session starts ==============================
+platform linux -- Python 3.11.2, pytest-9.2.0, pluggy-1.7.0 -- /workspace/.task-tools/venv/bin/python
+cachedir: .pytest_cache
+rootdir: /tmp/pytest-of-node/pytest-12/test_celery0
+configfile: pyproject.toml
+plugins: xdist-3.8.0, platformdirs-4.14.9, cov-7.0.0
+collecting ... collected 0 items / 1 error
+
+==================================== ERRORS ====================================
+_______________________ ERROR collecting small_celery.py _______________________
+ImportError while importing test module '/tmp/pytest-of-node/pytest-12/test_celery0/small_celery.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/workspace/.task-tools/venv/lib/python3.11/site-packages/_pytest/python.py:528: in importtestmodule
+    mod = import_path(
+/workspace/.task-tools/venv/lib/python3.11/site-packages/_pytest/pathlib.py:640: in import_path
+    importlib.import_module(module_name)
+/usr/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1206: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1178: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1149: in _find_and_load_unlocked
+    ???
+<frozen importlib._bootstrap>:690: in _load_unlocked
+    ???
+/workspace/.task-tools/venv/lib/python3.11/site-packages/_pytest/assertion/rewrite.py:185: in exec_module
+    exec(co, module.__dict__)
+small_celery.py:3: in <module>
+    from celery import Celery
+E   ModuleNotFoundError: No module named 'celery'
+=========================== short test summary info ============================
+ERROR small_celery.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+=============================== 1 error in 0.11s ===============================
+__________________________ test_filterwarnings_error ___________________________
+/workspace/tests/test_pytest_cov.py:1436: in test_filterwarnings_error
+    result.stderr.fnmatch_lines(
+E   Failed: nomatch: '* (module-not-measured)'
+E       and: '/workspace/.task-tools/venv/lib/python3.11/site-packages/coverage/inorout.py:593: CoverageWarning: Module mod was previously imported, but not measured (module-not-measured); see https://coverage.readthedocs.io/en/7.18.0/messages.html#warning-module-not-measured'
+E       and: '  self.warn(msg, slug="module-not-measured")'
+E       and: '/workspace/.task-tools/venv/lib/python3.11/site-packages/coverage/control.py:981: CoverageWarning: No data was collected. (no-data-collected); see https://coverage.readthedocs.io/en/7.18.0/messages.html#warning-no-data-collected'
+E       and: '  self._warn("No data was collected.", slug="no-data-collected")'
+E       and: '/workspace/src/pytest_cov/plugin.py:443: CovReportWarning: Failed to generate report: No data to report.'
+E       and: ''
+E       and: '  warnings.warn(CovReportWarning(message), stacklevel=1)'
+E   remains unmatched: '* (module-not-measured)'
+----------------------------- Captured stdout call -----------------------------
+running: /workspace/.task-tools/venv/bin/python -mpytest --basetemp=/tmp/pytest-of-node/pytest-12/test_filterwarnings_error0/runpytest-0 -v --cov=mod --cov-report=xml --cov-report=term-missing -p plug /tmp/pytest-of-node/pytest-12/test_filterwarnings_error0/test_filterwarnings_error.py --basetemp=/tmp/pytest-of-node/pytest-12/basetemp
+     in: /tmp/pytest-of-node/pytest-12/test_filterwarnings_error0
+============================= test session starts ==============================
+platform linux -- Python 3.11.2, pytest-9.2.0, pluggy-1.7.0 -- /workspace/.task-tools/venv/bin/python
+cachedir: .pytest_cache
+rootdir: /tmp/pytest-of-node/pytest-12/test_filterwarnings_error0
+configfile: tox.ini
+plugins: xdist-3.8.0, platformdirs-4.14.9, cov-7.0.0
+collecting ... collected 1 item
+
+test_filterwarnings_error.py::test_basic PASSED                          [100%]
+WARNING: Failed to generate report: No data to report.
+
+
+
+================================ tests coverage ================================
+_______________ coverage: platform linux, python 3.11.2-final-0 ________________
+
+============================== 1 passed in 0.01s ===============================
+----------------------------- Captured stderr call -----------------------------
+/workspace/.task-tools/venv/lib/python3.11/site-packages/coverage/inorout.py:593: CoverageWarning: Module mod was previously imported, but not measured (module-not-measured); see https://coverage.readthedocs.io/en/7.18.0/messages.html#warning-module-not-measured
+  self.warn(msg, slug="module-not-measured")
+/workspace/.task-tools/venv/lib/python3.11/site-packages/coverage/control.py:981: CoverageWarning: No data was collected. (no-data-collected); see https://coverage.readthedocs.io/en/7.18.0/messages.html#warning-no-data-collected
+  self._warn("No data was collected.", slug="no-data-collected")
+/workspace/src/pytest_cov/plugin.py:443: CovReportWarning: Failed to generate report: No data to report.
+
+  warnings.warn(CovReportWarning(message), stacklevel=1)
+=========================== short test summary info ============================
+SKIPPED [3] tests/test_pytest_cov.py:1252: SIGBREAK is Windows only
+FAILED tests/test_pytest_cov.py::test_celery - Failed: nomatch: '*_ coverage:...
+FAILED tests/test_pytest_cov.py::test_filterwarnings_error - Failed: nomatch:...
+2 failed, 257 passed, 3 skipped in 132.95s (0:02:12)
+EXIT=1

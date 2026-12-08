@@ -83,6 +83,12 @@ The complete list of command line options is:
 --cov-context         Choose the method for setting the dynamic context.
 --cov-passed-only     Only count coverage produced by tests whose setup,
                       call and teardown all passed (see below).
+--cov-append-verified Accumulate coverage across several batches run in the
+                      same directory, keeping only previous records that pass
+                      source/type/record verification (see below). Requires
+                      --cov and is mutually exclusive with --no-cov,
+                      --collect-only, --cov-context, --cov-passed-only and
+                      --cov-append.
 
 Only counting passed tests
 ==========================
@@ -124,3 +130,74 @@ The option requires ``--cov`` and cannot be combined with ``--no-cov``,
 ``--collect-only``; using any of these combinations reports a usage error and
 pytest exits with status 4. When the option is not given, coverage behaves
 exactly as before.
+
+Verified append across batches
+==============================
+
+A release check is sometimes split into several pytest invocations (batches)
+that all run in the same working directory and together cover the same source
+tree. Plain ``--cov-append`` blindly merges the previous ``.coverage`` file:
+if source files were fixed between batches, old line (or branch) numbers keep
+being scored against the new code.
+
+``--cov-append-verified`` keeps the convenience of appending across batches
+but only carries over a previous file's records when all of the following are
+proven against the verification state (``.coverage-append-verified-state.json``)
+written by the last successful save:
+
+* the file still exists at the path recorded in the data;
+* its current source bytes hash matches the hash recorded at the last save;
+* the measurement type matches (line coverage vs ``--cov-branch`` arcs);
+* the recorded lines or arcs have the same fingerprint as the records saved
+  last time, so the old ``.coverage`` content cannot have been swapped or
+  edited unnoticed.
+
+Any file that fails a check has only its *historical* records discarded,
+using :class:`coverage.CoverageData` per file; the current batch's own
+coverage is always counted with pytest-cov's normal rules. Verified files are
+retained even when the current batch does not exercise them at all. Rejected
+record identities are also written to a persistent tombstone list in the
+state file: once a save has dropped a file's history, restoring the old source
+bytes and putting an older ``.coverage`` file back cannot resurrect that
+coverage.
+
+The merged data is written to the canonical ``.coverage`` that the current
+batch reports on, so the terminal report, ``--cov-fail-under`` and
+``--cov-report=xml:PATH`` (and the other report formats) all use the merged
+result. A batch counts as saved as soon as ``.coverage`` is written; failing
+tests or a missed fail-under threshold do not prevent the save. The merge
+runs once in the central process (serial runs) or the xdist master (local
+``-n 2`` runs in the same directory); workers behave exactly as in ordinary
+distributed runs.
+
+A typical batch check keeps the same coverage mode for every batch (use
+``--cov-branch`` in all batches or in none)::
+
+    # batch 1 of 3 (serial)
+    pytest --cov=app --cov-append-verified \
+           --cov-report=term-missing --cov-report=xml:coverage-batch1.xml \
+           tests/group_a
+
+    # batch 2 of 3 (local parallel workers, same directory)
+    pytest -n 2 --cov=app --cov-append-verified \
+           --cov-report=term-missing --cov-report=xml:coverage-batch2.xml \
+           tests/group_b
+
+    # batch 3 of 3, enforcing the combined threshold on the merged .coverage
+    pytest --cov=app --cov-append-verified \
+           --cov-report=term-missing --cov-report=xml:coverage.xml \
+           --cov-fail-under=80 tests/group_c
+
+Between batches the source may be edited; records for untouched files keep
+accumulating, while records for changed, moved or deleted files are dropped
+and re-baselined by the batch that first measures the new source.
+
+The option requires ``--cov`` and cannot be combined with ``--no-cov``,
+``--collect-only``, ``--cov-context``, ``--cov-passed-only`` or
+``--cov-append``; any such combination is a usage error and pytest exits with
+status 4. When the option is omitted, coverage behaves exactly as before
+(previous data is erased unless plain ``--cov-append`` is used). The
+``.coverage-append-verified-state.json`` sidecar is an implementation artifact
+next to ``.coverage`` (or next to the file configured via ``COVERAGE_FILE`` /
+``--cov-config``); delete it together with ``.coverage`` to start a fresh
+verification chain.

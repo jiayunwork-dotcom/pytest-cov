@@ -119,6 +119,22 @@ The data file is erased at the beginning of testing to ensure clean data for eac
 need to combine the coverage of several test runs you can use the ``--cov-append`` option to append
 this coverage data to coverage data from previous test runs.
 
+For release checks split into several batches run in the same directory (where source may be fixed
+between batches), use ``--cov-append-verified`` instead. It appends previous records only when the
+file still exists at its original path and its source bytes, line/branch type and recorded
+lines/branches are proven to match the last successful save (via the
+``.coverage-append-verified-state.json`` proof state); unverified per-file history is discarded and
+cannot be resurrected by restoring an older ``.coverage``. It works with serial runs and local
+``-n 2`` xdist runs, with line or branch coverage, and the merged ``.coverage`` drives the terminal
+report, ``--cov-fail-under`` and ``--cov-report=xml``::
+
+    pytest --cov=app --cov-append-verified --cov-report=term-missing tests/group_a
+    pytest -n 2 --cov=app --cov-append-verified --cov-report=xml:coverage.xml --cov-fail-under=80 tests/group_b
+
+The option requires ``--cov`` and cannot be combined with ``--no-cov``, ``--collect-only``,
+``--cov-context``, ``--cov-passed-only`` or ``--cov-append`` (usage error, exit status 4). See
+``docs/config.rst`` for the full verification rules and batch workflow.
+
 The data file is left at the end of testing so that it is possible to use normal coverage tools to
 examine it.
 

@@ -180,6 +180,17 @@ def pytest_addoption(parser):
         'all passed. Requires --cov and cannot be combined with --no-cov, '
         '--cov-append, --no-cov-on-fail, --cov-context or --collect-only.',
     )
+    group.addoption(
+        '--cov-append-verified',
+        action='store_true',
+        default=False,
+        help='Accumulate coverage across batches run in the same directory, '
+        'but only keep previous records whose source bytes, line/branch type '
+        'and recorded lines/branches are proven to match the last successful '
+        'save. Unverified per-file history is discarded. Requires --cov and '
+        'cannot be combined with --no-cov, --collect-only, --cov-context, '
+        '--cov-passed-only or --cov-append.',
+    )
 
 
 def _prepare_cov_source(cov_source):
@@ -207,6 +218,9 @@ def pytest_load_initial_conftests(early_config, parser, args):
     if getattr(options, 'cov_passed_only', False):
         _validate_cov_passed_only(options)
 
+    if getattr(options, 'cov_append_verified', False):
+        _validate_cov_append_verified(options)
+
     if early_config.known_args_namespace.cov_source:
         plugin = CovPlugin(options, early_config.pluginmanager)
         early_config.pluginmanager.register(plugin, '_cov')
@@ -230,6 +244,26 @@ def _validate_cov_passed_only(options):
         raise pytest.UsageError('--cov-passed-only cannot be combined with --cov-context.')
     if options.collectonly:
         raise pytest.UsageError('--cov-passed-only cannot be combined with --collect-only.')
+
+
+def _validate_cov_append_verified(options):
+    """Validate the option combination rules for ``--cov-append-verified``.
+
+    Raising pytest.UsageError makes pytest report a usage error and exit with
+    status 4 (EXIT_USAGE_ERROR).
+    """
+    if not options.cov_source:
+        raise pytest.UsageError('--cov-append-verified requires --cov to be enabled.')
+    if options.no_cov:
+        raise pytest.UsageError('--cov-append-verified cannot be combined with --no-cov.')
+    if options.collectonly:
+        raise pytest.UsageError('--cov-append-verified cannot be combined with --collect-only.')
+    if options.cov_context is not None:
+        raise pytest.UsageError('--cov-append-verified cannot be combined with --cov-context.')
+    if options.cov_passed_only:
+        raise pytest.UsageError('--cov-append-verified cannot be combined with --cov-passed-only.')
+    if options.cov_append:
+        raise pytest.UsageError('--cov-append-verified cannot be combined with --cov-append.')
 
 
 class CovPlugin:
@@ -408,6 +442,7 @@ class CovPlugin:
                 session.config.pluginmanager.getplugin('terminalreporter').write(f'\nWARNING: {message}\n', red=True, bold=True)
                 warnings.warn(CovReportWarning(message), stacklevel=1)
                 self.cov_total = 0
+            self._write_append_verified_note()
             assert self.cov_total is not None, 'Test coverage should never be `None`'
             cov_fail_under = self.options.cov_fail_under
             cov_precision = self.options.cov_precision
@@ -432,6 +467,25 @@ class CovPlugin:
             file_types = ('annotate', 'html', 'xml', 'json', 'markdown', 'markdown-append', 'lcov')
             for report_type in file_types:
                 reports.pop(report_type, None)
+
+    def _write_append_verified_note(self):
+        """Append the verified-append merge summary to the captured report.
+
+        The captured StringIO is printed by ``pytest_terminal_summary`` so the
+        batch operator can see which files' history was carried over or
+        discarded.
+        """
+        controller = self.cov_controller
+        if controller is None or not getattr(controller, 'cov_append_verified', False):
+            return
+        info = getattr(controller, 'append_verified_info', None)
+        if not info:
+            return
+        from .append_verified import format_verified_note
+
+        note = format_verified_note(info)
+        if note:
+            self.cov_report.write(note)
 
     def write_heading(self, terminalreporter):
         if not self._wrote_heading:

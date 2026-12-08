@@ -11,6 +11,12 @@ unreleased
 
   The option requires ``--cov`` and cannot be combined with ``--no-cov``, ``--cov-append``, ``--no-cov-on-fail``, ``--cov-context`` or ``--collect-only``; invalid combinations exit with pytest's usage error status (4).
 
+* Added the ``--cov-append-verified`` option for split batch runs in the same working directory.
+
+  Previous-batch records in ``.coverage`` are carried over only when the file still exists at its original path, its source bytes and line/branch measurement type match the last successful save, and its recorded lines or arcs match the fingerprint stored in the ``.coverage-append-verified-state.json`` proof state. Unverified per-file history is discarded with ``coverage.CoverageData`` while verified files that the current batch did not exercise are retained. A persistent tombstone list prevents discarded history from being resurrected by restoring an older ``.coverage`` file (even together with the older source). The merged data drives the terminal report, ``--cov-fail-under`` and ``--cov-report=xml`` and works for serial runs and local ``-n 2`` xdist runs with line or branch coverage; the save happens even when tests fail or the threshold is missed.
+
+  The option requires ``--cov`` and cannot be combined with ``--no-cov``, ``--collect-only``, ``--cov-context``, ``--cov-passed-only`` or ``--cov-append``; invalid combinations exit with pytest's usage error status (4). When the option is omitted behavior is unchanged.
+
 7.0.0 (2025-09-09)
 ------------------
 
